@@ -1,136 +1,107 @@
-// module.exports = router;
 const express = require('express');
 const router = express.Router();
 const Team = require('../models/Team');
 const User = require('../models/User');
 const Project = require('../models/Project');
 const Task = require('../models/Task');
+const Activity = require('../models/Activity');
 const auth = require('../middleware/authMiddleware');
+const { HttpError, requireTeamMember, route } = require('../lib/access');
+const { logActivity } = require('../lib/activity');
 
-// 🟢 Create a new team
-router.post('/', auth, async (req, res) => {
-  try {
-    const { name } = req.body;
-    const team = new Team({
-      name,
-      members: [req.user.userId],
-      createdBy: req.user.userId
-    });
+const MEMBER_FIELDS = 'name email avatarUrl';
 
-    await team.save();
+// Create a team; the creator is its owner and first member.
+router.post('/', auth, route(async (req, res) => {
+  const name = String(req.body.name || '').trim();
+  if (!name) throw new HttpError(400, 'Team name is required');
 
-    await User.findByIdAndUpdate(req.user.userId, { $push: { teams: team._id } });
+  const team = await Team.create({ name, members: [req.user.userId], createdBy: req.user.userId });
+  await User.findByIdAndUpdate(req.user.userId, { $addToSet: { teams: team._id } });
+  await team.populate('members', MEMBER_FIELDS);
 
-    // -----------------------------------------------------------------
-    //  FIX: You must populate the 'members' field before sending it back
-    // -----------------------------------------------------------------
-    await team.populate('members', 'name email avatarUrl');
-    // -----------------------------------------------------------------
+  // Every open tab of the creator starts listening to the new team.
+  req.io.in(`user:${req.user.userId}`).socketsJoin(`team:${team._id}`);
+  req.io.to(`user:${req.user.userId}`).emit('teamUpdated', team);
+  logActivity(req.io, { teamId: team._id, actorId: req.user.userId, type: 'team.created' });
 
-    // 'team' is now populated and will be sent to the frontend
-    res.status(201).json({ message: 'Team created successfully', team });
+  res.status(201).json({ message: 'Team created', team });
+}));
 
-  } catch (error) {
-    console.error('Team creation error:', error);
-    res.status(500).json({ message: 'Error creating team', error: error.message });
-  }
-});
+// Teams the caller belongs to.
+router.get('/', auth, route(async (req, res) => {
+  const teams = await Team.find({ members: req.user.userId })
+    .populate('members', MEMBER_FIELDS)
+    .sort({ createdAt: 1 });
+  res.json(teams);
+}));
 
-// 🟡 Get all teams for authenticated user
-router.get('/', auth, async (req, res) => {
-  try {
-    const teams = await Team.find({ members: req.user.userId })
-      .populate('members', 'name email avatarUrl');
-    res.json(teams);
-  } catch (error) {
-    res.status(500).json({ message: 'Error fetching teams', error: error.message });
-  }
-});
+router.get('/:id', auth, route(async (req, res) => {
+  const team = await requireTeamMember(req.params.id, req.user.userId);
+  await team.populate('members', MEMBER_FIELDS);
+  res.json(team);
+}));
 
-// ➕ Add a member to a team by email
-router.post('/:id/add', auth, async (req, res) => {
-  try {
-    const { email } = req.body;
-    const team = await Team.findById(req.params.id);
-    if (!team) return res.status(404).json({ message: 'Team not found' });
+// Add a member by email (owner only).
+router.post('/:id/add', auth, route(async (req, res) => {
+  const team = await requireTeamMember(req.params.id, req.user.userId);
+  if (String(team.createdBy) !== req.user.userId) throw new HttpError(403, 'Only the team owner can add members');
 
-    const user = await User.findOne({ email });
-    if (!user) return res.status(404).json({ message: 'User not found' });
+  const email = String(req.body.email || '').trim().toLowerCase();
+  const user = await User.findOne({ email });
+  if (!user) throw new HttpError(404, 'No CollaboraX account uses that email');
+  if (team.members.some((m) => String(m) === String(user._id))) throw new HttpError(400, 'Already a member of this team');
 
-    if (team.members.map(id => id.toString()).includes(user._id.toString()))
-      return res.status(400).json({ message: 'User already in the team' });
+  team.members.push(user._id);
+  await team.save();
+  await User.findByIdAndUpdate(user._id, { $addToSet: { teams: team._id } });
+  await team.populate('members', MEMBER_FIELDS);
 
-    team.members.push(user._id);
-    await team.save();
+  req.io.in(`user:${user._id}`).socketsJoin(`team:${team._id}`);
+  req.io.to(`team:${team._id}`).emit('teamUpdated', team);
+  logActivity(req.io, { teamId: team._id, actorId: req.user.userId, type: 'member.added', meta: { name: user.name } });
 
-    await User.findByIdAndUpdate(user._id, { $push: { teams: team._id } });
+  res.json({ message: 'Member added', team });
+}));
 
-    const updatedTeam = await Team.findById(team._id)
-      .populate('members', 'name email avatarUrl');
+// Remove a member (owner only; the owner cannot remove themselves).
+router.delete('/:id/members/:memberId', auth, route(async (req, res) => {
+  const { id: teamId, memberId } = req.params;
+  const team = await requireTeamMember(teamId, req.user.userId);
+  if (String(team.createdBy) !== req.user.userId) throw new HttpError(403, 'Only the team owner can remove members');
+  if (String(team.createdBy) === memberId) throw new HttpError(400, 'The owner cannot be removed');
 
-    // Emit via Socket.io
-    req.io.to(`team:${team._id}`).emit('teamUpdated', updatedTeam);
-    req.io.to(`user:${user._id}`).emit('teamUpdated', updatedTeam);
+  const removed = await User.findById(memberId).select('name');
+  team.members = team.members.filter((m) => String(m) !== memberId);
+  await team.save();
+  await User.findByIdAndUpdate(memberId, { $pull: { teams: team._id } });
+  await team.populate('members', MEMBER_FIELDS);
 
-    res.json({ message: 'Member added successfully', team: updatedTeam });
-  } catch (error) {
-    res.status(500).json({ message: 'Error adding member', error: error.message });
-  }
-});
+  req.io.to(`user:${memberId}`).emit('teamDeleted', teamId);
+  req.io.in(`user:${memberId}`).socketsLeave(`team:${teamId}`);
+  req.io.to(`team:${teamId}`).emit('teamUpdated', team);
+  logActivity(req.io, { teamId, actorId: req.user.userId, type: 'member.removed', meta: { name: removed ? removed.name : 'A member' } });
 
-// ➖ Remove a member from a team
-router.delete('/:id/members/:memberId', auth, async (req, res) => {
-  try {
-    const { id: teamId, memberId } = req.params;
-    const team = await Team.findById(teamId);
+  res.json({ message: 'Member removed', team });
+}));
 
-    if (!team) return res.status(404).json({ message: 'Team not found' });
-    if (team.createdBy.toString() !== req.user.userId)
-      return res.status(403).json({ message: 'Only creator can remove members' });
-    if (team.createdBy.toString() === memberId)
-      return res.status(400).json({ message: 'Creator cannot remove themselves' });
+// Delete a team with its projects, tasks and activity (owner only).
+router.delete('/:id', auth, route(async (req, res) => {
+  const teamId = req.params.id;
+  const team = await requireTeamMember(teamId, req.user.userId);
+  if (String(team.createdBy) !== req.user.userId) throw new HttpError(403, 'Only the team owner can delete the team');
 
-    team.members = team.members.filter(m => m.toString() !== memberId);
-    await team.save();
+  const projectIds = (await Project.find({ teamId }).select('_id')).map((p) => p._id);
+  await Task.deleteMany({ projectId: { $in: projectIds } });
+  await Project.deleteMany({ teamId });
+  await Activity.deleteMany({ team: teamId });
+  await User.updateMany({ _id: { $in: team.members } }, { $pull: { teams: team._id } });
+  await team.deleteOne();
 
-    await User.findByIdAndUpdate(memberId, { $pull: { teams: team._id } });
+  req.io.to(`team:${teamId}`).emit('teamDeleted', teamId);
+  req.io.in(`team:${teamId}`).socketsLeave(`team:${teamId}`);
 
-    const updatedTeam = await Team.findById(teamId)
-      .populate('members', 'name email avatarUrl');
-
-    req.io.to(`team:${teamId}`).emit('teamUpdated', updatedTeam);
-    req.io.to(`user:${memberId}`).emit('teamDeleted', teamId);
-
-    res.json({ message: 'Member removed successfully', team: updatedTeam });
-  } catch (error) {
-    res.status(500).json({ message: 'Error removing member', error: error.message });
-  }
-});
-
-// 🔴 Delete a team (cascade delete)
-router.delete('/:id', auth, async (req, res) => {
-  try {
-    const teamId = req.params.id;
-    const team = await Team.findById(teamId);
-    if (!team) return res.status(404).json({ message: 'Team not found' });
-
-    if (team.createdBy.toString() !== req.user.userId)
-      return res.status(403).json({ message: 'Only creator can delete team' });
-
-    const projects = await Project.find({ teamId: team._id });
-    const projectIds = projects.map(p => p._id);
-
-    await Task.deleteMany({ projectId: { $in: projectIds } });
-    await Project.deleteMany({ teamId: team._id });
-    await User.updateMany({ _id: { $in: team.members } }, { $pull: { teams: team._id } });
-    await team.deleteOne();
-
-    req.io.to(`team:${teamId}`).emit('teamDeleted', teamId);
-
-    res.json({ message: 'Team and related data deleted successfully' });
-  } catch (error) {
-    res.status(500).json({ message: 'Error deleting team', error: error.message });
-  }
-});
+  res.json({ message: 'Team deleted' });
+}));
 
 module.exports = router;

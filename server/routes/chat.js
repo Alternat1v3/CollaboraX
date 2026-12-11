@@ -15,7 +15,7 @@ router.post('/start', auth, async (req, res) => {
         const { email } = req.body;
         const currentUserId = req.user.userId;
 
-        const otherUser = await User.findOne({ email });
+        const otherUser = await User.findOne({ email: String(email || '').trim().toLowerCase() });
         if (!otherUser) {
             return res.status(404).json({ message: 'User with that email not found.' });
         }
@@ -87,7 +87,7 @@ router.get('/messages/:conversationId', auth, async (req, res) => {
 
         // Security check: Ensure user is part of this conversation
         const conversation = await Conversation.findById(conversationId);
-        if (!conversation || !conversation.members.includes(currentUserId)) {
+        if (!conversation || !conversation.members.some(m => String(m) === currentUserId)) {
             return res.status(403).json({ message: 'Unauthorized: You are not a member of this conversation.' });
         }
 
@@ -108,12 +108,14 @@ router.get('/messages/:conversationId', auth, async (req, res) => {
 // -------------------------------------------------
 router.post('/messages', auth, async (req, res) => {
     try {
-        const { conversationId, content } = req.body;
+        const { conversationId } = req.body;
+        const content = String(req.body.content || '').trim();
+        if (!content) return res.status(400).json({ message: 'Message cannot be empty.' });
         const currentUserId = req.user.userId;
 
         // Security check: Ensure user is part of this conversation
         const conversation = await Conversation.findById(conversationId);
-        if (!conversation || !conversation.members.includes(currentUserId)) {
+        if (!conversation || !conversation.members.some(m => String(m) === currentUserId)) {
             return res.status(403).json({ message: 'Unauthorized: You cannot send messages to this conversation.' });
         }
 
@@ -141,18 +143,11 @@ router.post('/messages', auth, async (req, res) => {
                 populate: { path: 'sender', select: 'name email avatarUrl' }
             });
 
-        // CRITICAL FIX: Emit to ALL members' user rooms
-        console.log('📨 Emitting newMessage to conversation members...');
+        // Each member's own room reaches every tab they have open. (Emitting to
+        // the conversation room as well delivered every message twice.)
         conversation.members.forEach(memberId => {
-            const roomName = `user:${memberId}`;
-            console.log(`  → Emitting to room: ${roomName}`);
-            req.io.to(roomName).emit('newMessage', newMessage, updatedConversation);
+            req.io.to(`user:${memberId}`).emit('newMessage', newMessage, updatedConversation);
         });
-        
-        // ALSO emit to the conversation room for users actively viewing
-        const conversationRoom = `conversation:${conversationId}`;
-        console.log(`  → Emitting to room: ${conversationRoom}`);
-        req.io.to(conversationRoom).emit('newMessage', newMessage, updatedConversation);
 
         res.status(201).json({ message: newMessage });
 

@@ -1,72 +1,103 @@
+@import '@fontsource-variable/inter';
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
-/* :root {
-  font-family: system-ui, Avenir, Helvetica, Arial, sans-serif;
-  line-height: 1.5;
-  font-weight: 400;
-
-  color-scheme: light dark;
-  color: rgba(255, 255, 255, 0.87);
-  background-color: #242424;
-
-  font-synthesis: none;
-  text-rendering: optimizeLegibility;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
+/*
+ * Design tokens. Neutral zinc surfaces, one indigo accent, 1px borders.
+ * Every colour in the app comes from here so light and dark stay in step.
+ */
+:root {
+  --canvas: 250 250 250;
+  --surface: 255 255 255;
+  --subtle: 244 244 245;
+  --muted: 228 228 231;
+  --line: 228 228 231;
+  --line-strong: 212 212 216;
+  --fg: 24 24 27;
+  --fg-muted: 82 82 91;
+  --fg-subtle: 133 133 143;
+  --accent: 79 70 229;
+  --accent-fg: 255 255 255;
+  --accent-soft: 238 240 255;
+  --accent-text: 67 56 202;
+  --danger: 220 38 38;
+  --success: 22 163 74;
+  --warning: 217 119 6;
+  color-scheme: light;
 }
 
-a {
-  font-weight: 500;
-  color: #646cff;
-  text-decoration: inherit;
-}
-a:hover {
-  color: #535bf2;
-}
-
-body {
-  margin: 0;
-  display: flex;
-  place-items: center;
-  min-width: 320px;
-  min-height: 100vh;
-}
-
-h1 {
-  font-size: 3.2em;
-  line-height: 1.1;
+.dark {
+  --canvas: 10 10 12;
+  --surface: 19 19 22;
+  --subtle: 27 27 31;
+  --muted: 39 39 44;
+  --line: 36 36 41;
+  --line-strong: 52 52 58;
+  --fg: 236 236 239;
+  --fg-muted: 166 166 176;
+  --fg-subtle: 113 113 122;
+  --accent: 99 102 241;
+  --accent-fg: 255 255 255;
+  --accent-soft: 30 30 58;
+  --accent-text: 165 168 255;
+  --danger: 239 68 68;
+  --success: 34 197 94;
+  --warning: 245 158 11;
+  color-scheme: dark;
 }
 
-button {
-  border-radius: 8px;
-  border: 1px solid transparent;
-  padding: 0.6em 1.2em;
-  font-size: 1em;
-  font-weight: 500;
-  font-family: inherit;
-  background-color: #1a1a1a;
-  cursor: pointer;
-  transition: border-color 0.25s;
-}
-button:hover {
-  border-color: #646cff;
-}
-button:focus,
-button:focus-visible {
-  outline: 4px auto -webkit-focus-ring-color;
-}
-
-@media (prefers-color-scheme: light) {
-  :root {
-    color: #213547;
-    background-color: #ffffff;
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
   }
-  a:hover {
-    color: #747bff;
+  body {
+    @apply bg-canvas text-fg antialiased;
+    font-size: 14px;
+    font-feature-settings: 'cv11', 'ss01';
   }
-  button {
-    background-color: #f9f9f9;
+  ::selection {
+    @apply bg-accent/20;
   }
-} */
+  :focus-visible {
+    @apply outline-none ring-2 ring-accent/40 ring-offset-0;
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(var(--line-strong)) transparent;
+  }
+}
+
+@layer utilities {
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@keyframes flash {
+  0% { box-shadow: 0 0 0 2px rgb(var(--accent) / 0.55); }
+  100% { box-shadow: 0 0 0 2px rgb(var(--accent) / 0); }
+}
+.animate-flash {
+  animation: flash 2.8s ease-out;
+}
+
+@keyframes typing {
+  0%, 60%, 100% { opacity: 0.25; transform: translateY(0); }
+  30% { opacity: 1; transform: translateY(-2px); }
+}
+.typing-dot {
+  animation: typing 1.2s infinite;
+}
+.typing-dot:nth-child(2) { animation-delay: 0.15s; }
+.typing-dot:nth-child(3) { animation-delay: 0.3s; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
